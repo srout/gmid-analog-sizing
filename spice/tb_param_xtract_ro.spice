@@ -1,0 +1,121 @@
+** SPICE file for lambda / ro extraction of nfet/pfet (GF180, 3.3 V devices)
+** Vgs (Vsg) held fixed, Vds (Vsd) swept; Id vs Vds fitted in saturation:
+**   Id = Id0*(1 + lambda*Vds)  ->  slope m = Id0*lambda, intercept b = Id0
+**   lambda = m/b,  VA = 1/lambda,  ro = 1/m
+
+.inc ../models/ngspice/design.ngspice
+.lib ../models/ngspice/sm141064.ngspice typical
+.param VDD_DC=3.3
+.PARAM PLEN=1e-6 PWID=2e-6 PNF=1.0
+.PARAM NLEN=1e-6 NWID=2e-6 NNF=1.0
+.option savecurrents
+
+** DUTs: separate gate and drain sources (NOT diode connected)
+XMN dn gn 0 0 nfet_03v3 L={NLEN} W={NWID} nf={NNF} ad='int((nf+1)/2) * W/nf * 0.18u' as='int((nf+2)/2) * W/nf * 0.18u' pd='2*int((nf+1)/2) * (W/nf + 0.18u)'
++ ps='2*int((nf+2)/2) * (W/nf + 0.18u)' nrd='0.18u / W' nrs='0.18u / W' sa=0 sb=0 sd=0
+
+XMP dp gp AVDD AVDD pfet_03v3 L={PLEN} W={PWID} nf={PNF} ad='int((nf+1)/2) * W/nf * 0.18u' as='int((nf+2)/2) * W/nf * 0.18u' pd='2*int((nf+1)/2) * (W/nf + 0.18u)'
++ ps='2*int((nf+2)/2) * (W/nf + 0.18u)' nrd='0.18u / W' nrs='0.18u / W' sa=0 sb=0 sd=0
+
+** TESTBENCH
+Vdds   AVDD  0    {VDD_DC}
+* NMOS: Vgs and Vds referenced to ground (source = bulk = 0)
+VGSN   gn    0    1.0
+VDSN   dn    0    1.65
+* PMOS: Vsg and Vsd referenced to AVDD (source = bulk = AVDD)
+VSGP   AVDD  gp   1.3
+VSDP   AVDD  dp   1.65
+
+.control
+    save all
+    set wr_singlescale
+
+    * ---------- settings ----------
+    let vdd   = 3.3
+    * fit window in Vds (Vsd): vdlo must be above Vdsat
+    let vdlo  = 1.5
+    * keep vdhi below the onset of impact-ionisation / hot-carrier current rise
+    let vdhi  = 3.0
+    * Vds at which ro is reported from the local derivative (also hard-coded in the meas lines below)
+    let vdop  = 1.65
+
+    echo "dev  vgs  vdlo  vdhi  Id0[A]  lambda[1/V]  VA[V]  ro_fit[ohm]  Id@vdop[A]  ro@vdop[ohm]" > lambda_ro_results.txt
+
+    * ================= NMOS =================
+    foreach vg 1.0 1.3 1.6
+        alter vgsn = $vg
+        dc vdsn 0 3.3 0.01
+
+        let vds  = v(dn)
+        let idn  = -vdsn#branch
+        let m    = (vds >= vdlo) * (vds <= vdhi)
+
+        let mm   = mean(m)
+        let mx   = mean(m*vds)
+        let mxx  = mean(m*vds*vds)
+        let my   = mean(m*idn)
+        let mxy  = mean(m*vds*idn)
+        let slope = (mm*mxy - mx*my)/(mm*mxx - mx*mx)
+        let id0   = (my - slope*mx)/mm
+        let lambda = slope/id0
+        let va    = 1/lambda
+        let ro_fit = 1/slope
+
+        * local ro = 1/gds from the derivative, read at vdop
+        let ro_v = 1/deriv(idn)
+        meas dc id_op find idn  at=1.65
+        meas dc ro_op find ro_v at=1.65
+
+        echo "NMOS $vg $&vdlo $&vdhi $&id0 $&lambda $&va $&ro_fit $&id_op $&ro_op" >> lambda_ro_results.txt
+        echo "NMOS Vgs=$vg : lambda = $&lambda 1/V   VA = $&va V   ro(fit) = $&ro_fit ohm"
+        wrdata idvds_n_vg$vg idn
+    end
+
+    * ================= PMOS (vds -> Vsd, vgs -> Vsg) =================
+    foreach vg 1.3 1.6 1.9
+        alter vsgp = $vg
+        dc vsdp 0 3.3 0.01
+
+        let vsd  = v(AVDD) - v(dp)
+        let idp  = -vsdp#branch
+        let m    = (vsd >= vdlo) * (vsd <= vdhi)
+
+        let mm   = mean(m)
+        let mx   = mean(m*vsd)
+        let mxx  = mean(m*vsd*vsd)
+        let my   = mean(m*idp)
+        let mxy  = mean(m*vsd*idp)
+        let slope = (mm*mxy - mx*my)/(mm*mxx - mx*mx)
+        let id0   = (my - slope*mx)/mm
+        let lambda = slope/id0
+        let va    = 1/lambda
+        let ro_fit = 1/slope
+
+        let ro_v = 1/deriv(idp)
+        meas dc id_op find idp  at=1.65
+        meas dc ro_op find ro_v at=1.65
+
+        echo "PMOS $vg $&vdlo $&vdhi $&id0 $&lambda $&va $&ro_fit $&id_op $&ro_op" >> lambda_ro_results.txt
+        echo "PMOS Vsg=$vg : lambda = $&lambda 1/V   VA = $&va V   ro(fit) = $&ro_fit ohm"
+        wrdata idvds_p_vsg$vg idp
+    end
+
+    * ================= family-of-curves plots =================
+    * Every dc run creates a new plot: NMOS runs = dc1..dc3, PMOS runs = dc4..dc6
+    * (check with 'display' or 'setplot' if your numbering differs)
+    plot dc1.idn dc2.idn dc3.idn vs dc1.vds title 'NMOS Id-Vds family: Vgs = 1.0 / 1.3 / 1.6 V' xlabel 'Vds (V)' ylabel 'Id (A)'
+    plot dc4.idp dc5.idp dc6.idp vs dc4.vsd title 'PMOS Id-Vsd family: Vsg = 1.3 / 1.6 / 1.9 V' xlabel 'Vsd (V)' ylabel 'Id (A)'
+
+    * output resistance ro = 1/gds along each curve
+    plot ylog dc1.ro_v dc2.ro_v dc3.ro_v vs dc1.vds ylimit 1e2 1e8 title 'NMOS ro = 1/gds' xlabel 'Vds (V)' ylabel 'ro (ohm)'
+    plot ylog dc4.ro_v dc5.ro_v dc6.ro_v vs dc4.vsd ylimit 1e2 1e8 title 'PMOS ro = 1/gds' xlabel 'Vsd (V)' ylabel 'ro (ohm)'
+
+    * for slides / batch runs (no X display), write the family to SVG instead:
+*    set hcopydevtype = svg
+*    hardcopy idvds_n.svg dc1.idn dc2.idn dc3.idn vs dc1.vds title 'NMOS Id-Vds family' xlabel 'Vds (V)' ylabel 'Id (A)'
+*    hardcopy idvds_p.svg dc4.idp dc5.idp dc6.idp vs dc4.vsd title 'PMOS Id-Vsd family' xlabel 'Vsd (V)' ylabel 'Id (A)'
+
+    echo "results written to lambda_ro_results.txt"
+.endc
+
+.end
