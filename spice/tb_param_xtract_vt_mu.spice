@@ -1,0 +1,83 @@
+** SPICE file for nfet/pfet parameter extractiong 
+
+.inc ../models/ngspice/design.ngspice
+.lib ../models/ngspice/sm141064.ngspice typical
+*.inc ../spice/sizing_ota-5t_gf.spice
+.param VDD_DC=3.3 
+.PARAM PLEN=1e-6 PWID=1e-6 PNF=1.0
+.PARAM NLEN=1e-6 NWID=1e-6 NNF=1.0
+.option savecurrents
+
+**Diode connected transistor for ID-VD Sweep
+XMP vgdp vgdp AVDD AVDD pfet_03v3 L={PLEN} W={PWID} nf={PNF} ad='int((nf+1)/2) * W/nf * 0.18u' as='int((nf+2)/2) * W/nf * 0.18u' pd='2*int((nf+1)/2) * (W/nf + 0.18u)'
++ ps='2*int((nf+2)/2) * (W/nf + 0.18u)' nrd='0.18u / W' nrs='0.18u / W' sa=0 sb=0 sd=0
+
+XMN vgdn vgdn AVSS AVSS nfet_03v3 L={NLEN} W={NWID} nf={NNF} ad='int((nf+1)/2) * W/nf * 0.18u' as='int((nf+2)/2) * W/nf * 0.18u' pd='2*int((nf+1)/2) * (W/nf + 0.18u)'
++ ps='2*int((nf+2)/2) * (W/nf + 0.18u)' nrd='0.18u / W' nrs='0.18u / W' sa=0 sb=0 sd=0
+
+** TESTBENCH
+Vdds	AVDD	AVSS    {VDD_DC}	
+Vsss	AVSS	0	0
+*
+VGN	vgdn	AVSS	0
+EGP 	AVDD	vgdp1	vgdn 	GND	1.0
+VGP	vgdp1	vgdp	0
+
+    
+.DC 	VGN 	0 	{VDD_DC}	0.01
+
+
+.control
+    save all
+    run
+
+    let vgs = v(vgdn)
+    let idn = -vgn#branch
+    let idp = -vgp#branch
+    * abs() avoids NaN from tiny negative currents near Vgs=0
+    let yn  = sqrt(abs(2*idn))
+    let yp  = sqrt(abs(2*idp))
+
+    * ---- fit window (pick the straight part of the sqrt(2Id) curve) ----
+    let vlo = 1.0
+    let vhi = 1.4
+    let m   = (vgs >= vlo) * (vgs <= vhi)
+
+    * all sums below are divided by N (mean), which cancels in the fit formulas
+    let mm  = mean(m)
+    let mx  = mean(m*vgs)
+    let mxx = mean(m*vgs*vgs)
+
+    * ---- NMOS ----
+    let my  = mean(m*yn)
+    let mxy = mean(m*vgs*yn)
+    let slope_n = (mm*mxy - mx*my)/(mm*mxx - mx*mx)
+    let icpt_n  = (my - slope_n*mx)/mm
+    let vth_n   = -icpt_n/slope_n
+    let k_n     = slope_n*slope_n
+
+    * ---- PMOS (vgs here is Vsg) ----
+    let my  = mean(m*yp)
+    let mxy = mean(m*vgs*yp)
+    let slope_p = (mm*mxy - mx*my)/(mm*mxx - mx*mx)
+    let icpt_p  = (my - slope_p*mx)/mm
+    let vth_p   = -icpt_p/slope_p
+    let k_p     = slope_p*slope_p
+
+    let npts = mm*length(vgs)
+    echo "points in fit window: $&npts"
+    echo "NMOS: slope = $&slope_n  intercept = $&icpt_n  Vth = $&vth_n  K = $&k_n"
+    echo "PMOS: slope = $&slope_p  intercept = $&icpt_p  Vth = $&vth_p  K = $&k_p"
+
+    * ---- overlay fitted lines on the data ----
+    let fit_n = slope_n*vgs + icpt_n
+    let fit_p = slope_p*vgs + icpt_p
+    plot yn fit_n vs vgs title 'NMOS sqrt(2Id) with fit'
+    plot yp fit_p vs vgs title 'PMOS sqrt(2Id) with fit'
+
+    * --- set hardcopy ---------
+    set hcopydevtype = svg
+    hardcopy nmos_fit.svg yn fit_n vs vgs title "NMOS: vlo=$&vlo vhi=$&vhi slope=$&slope_n K=$&k_n Vt=$&vth_n" xlabel "Vgs (V)" ylabel "sqrt(2Id)"
+.endc
+.GLOBAL GND
+.end
